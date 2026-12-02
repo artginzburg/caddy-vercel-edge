@@ -1,0 +1,66 @@
+name: caddy
+
+# Builds the Caddy binary install.sh installs. Never build it on the proxy box:
+# compiling Caddy needs more memory than a 1 GB box has, and the OOM it causes
+# stalls the proxy for every visitor.
+on:
+  push:
+    branches: [main]
+    paths: [caddy-build.env, h2ping/**, bin/caddy-build-id, .github/workflows/caddy.yml]
+  pull_request:
+    paths: [caddy-build.env, h2ping/**, bin/caddy-build-id, .github/workflows/caddy.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Test h2ping
+        working-directory: h2ping
+        run: go mod tidy && go vet ./... && go test -count=1 -v ./...
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          . ./caddy-build.env
+          go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+          mkdir dist
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch xcaddy build "$CADDY_VER" \
+              --with github.com/caddy-dns/gcore \
+              --with github.com/caddyserver/cache-handler@"$CACHE_HANDLER_VER" \
+              --with github.com/darkweak/storages/otter/caddy@"$STORAGES_VER" \
+              --with github.com/mholt/caddy-ratelimit@"$RATELIMIT_VER" \
+              --with github.com/artginzburg/caddy-vercel-edge/h2ping="$PWD/h2ping" \
+              --output "dist/caddy-linux-$arch"
+          done
+          ./dist/caddy-linux-amd64 list-modules > modules.txt
+          for m in $MODULES; do
+            grep -qx "$m" modules.txt || { echo "module $m missing from the build" >&2; exit 1; }
+          done
+          ./dist/caddy-linux-amd64 version
+          (cd dist && sha256sum caddy-linux-* > SHA256SUMS)
+
+      - name: Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          . ./caddy-build.env
+          tag="caddy-$(bin/caddy-build-id)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag already published"
+            exit 0
+          fi
+          gh release create "$tag" dist/* --title "$tag" \
+            --notes "Caddy $CADDY_VER with this repo's modules, built from $GITHUB_SHA."

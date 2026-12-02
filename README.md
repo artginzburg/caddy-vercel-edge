@@ -79,6 +79,16 @@ sudo /opt/caddy-vercel-edge/install.sh
 "apply whatever changed" command. It installs Caddy, symlinks every managed file
 into place, generates your edge marker, then validates and starts everything.
 
+The Caddy binary is not built on the box. Its plugins (cache, Gcore DNS, rate
+limit, and this repo's `h2ping` transport) are not on caddyserver.com's build
+server, and compiling Caddy needs more memory than a 1 GB box has: the OOM
+stalls the proxy for every visitor. GitHub Actions builds it from
+`caddy-build.env` into a release named by `bin/caddy-build-id`, and
+`install.sh` downloads that release, checks its SHA-256 and the real config,
+then swaps it in. To change a version: edit `caddy-build.env`, push, wait for
+the `caddy` workflow, then run `install.sh` on the box. A fork publishes its
+own releases; point `URL` in `install.sh` at it.
+
 ## Add a project
 
 **1. Vercel** — add `origin.<domain>` to the project, so Caddy has something to
@@ -145,15 +155,15 @@ API token in the environment:
 
 ```bash
 echo "GCORE_API_TOKEN=<a scoped token>" >> /etc/caddy/edge.env
-./install.sh   # builds Caddy with the gcore DNS module if needed, restarts
+./install.sh   # restarts Caddy so it loads the token
 ```
 
 Certificates must come via DNS-01 — ACME validators sit outside the proxied
 region, resolve the apex to Vercel, and HTTP-01 never reaches the box. The
-`(vercel-geo)` snippet handles that, and install.sh builds Caddy with the
-[gcore module](https://github.com/caddy-dns/gcore) (absent from
+`(vercel-geo)` snippet handles that, and the Caddy binary install.sh installs
+carries the [gcore module](https://github.com/caddy-dns/gcore) (absent from
 caddyserver.com's build server). Version bumps from apt no longer apply to the
-diverted binary — change `CADDY_VER` in install.sh and re-run it, or drop the
+diverted binary — change `CADDY_VER` in `caddy-build.env` (see Install), or drop the
 divert to go back to stock.
 
 **3. Verify both branches** once the NS delegation is live:
@@ -222,8 +232,8 @@ in the HTTPS site block (and in `origin.<domain>` if it proxies anything):
   On a week of a production site's traffic it matched 0.85 % of requests, all of
   them junk, and none of the 2xx pages; check your own log before adopting it
   — a site that serves `.yml` or `.php` must not.
-- **edge-rate-limit** (`github.com/mholt/caddy-ratelimit`, built in by
-  `install.sh`): per client IP, 600 requests / 30 s for pages and APIs, 1500 /
+- **edge-rate-limit** (`github.com/mholt/caddy-ratelimit`, built into
+  the binary `install.sh` installs): per client IP, 600 requests / 30 s for pages and APIs, 1500 /
   30 s for build assets, then `429` with `Retry-After`. Generous on purpose:
   one phone opening a Next.js landing page makes ~250 requests in 10 s through
   link prefetching, and Russian mobile carriers put many users behind one CGNAT
@@ -256,7 +266,7 @@ of one site's million requests a month, measured before the cache existed.
 How it is built (see `(static-cache)` in the Caddyfile):
 
 - [cache-handler](https://github.com/caddyserver/cache-handler) with the otter
-  in-memory storage, compiled in by install.sh (pinned versions).
+  in-memory storage, compiled into the binary `install.sh` installs (pinned in `caddy-build.env`).
 - **Only those two paths.** HTML, APIs, redirects and everything else pass
   through untouched — the module stores `Set-Cookie` responses and ignores
   `no-cache`, so it is not safe beyond immutable assets.

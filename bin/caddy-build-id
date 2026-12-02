@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Prints the id of the Caddy build the repo describes: a hash of every input of
+# the build. The workflow publishes the binary under release "caddy-<id>", and
+# install.sh installs that release, so the box always runs what the repo says.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cat caddy-build.env h2ping/go.mod h2ping/h2ping.go | sha256sum | cut -c1-12

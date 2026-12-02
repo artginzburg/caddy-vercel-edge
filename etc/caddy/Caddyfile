@@ -64,6 +64,7 @@
 		encode zstd gzip
 		cache
 		reverse_proxy {args[0]} {
+			transport h2ping
 			header_up X-Edge-Proxy {env.EDGE_PROXY_MARKER}
 			header_up Accept-Encoding identity
 			import platform-error
@@ -99,6 +100,10 @@
 # X-Forwarded-For with this box's IP, so the client IP travels in
 # X-Edge-Client-IP-<marker>: the marker in the name keeps a direct request from
 # forging it. Build assets are answered from the box's cache first (static-cache above).
+# Upstream connections go through h2ping, this repo's transport: stock Caddy
+# never checks an HTTP/2 connection to Vercel, so one that stalls holds every
+# request multiplexed on it until TCP gives up, minutes later. h2ping sends a
+# PING after 5 s of silence and drops the connection if 5 s pass with no reply.
 # Responses drop the headers that name the hosting (Vercel, Next.js, Caddy); the
 # x-nextjs-* ones stay, the client router reads them. A `header` with deletions
 # is deferred, so it also strips what reverse_proxy adds (Via) and cached hits.
@@ -116,6 +121,7 @@
 	import hide-hosting
 	import static-cache {args[0]}
 	reverse_proxy {args[0]} {
+		transport h2ping
 		header_up X-Edge-Proxy {env.EDGE_PROXY_MARKER}
 		header_up X-Edge-Client-IP-{env.EDGE_PROXY_MARKER} {client_ip}
 		import platform-error
@@ -173,7 +179,7 @@
 	lb_try_duration 5s
 	fail_duration 30s
 	header_up Host {args[0]}
-	transport http {
+	transport h2ping {
 		tls_server_name {args[0]}
 	}
 }

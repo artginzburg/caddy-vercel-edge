@@ -31,54 +31,44 @@ else
   echo "==> Caddy present: $(caddy version)"
 fi
 
-# 1b. Custom Caddy build: HTTP cache + gcore DNS + rate limit ---------------------
+# 1b. Custom Caddy build: HTTP cache + gcore DNS + rate limit + h2ping --------
 # The (edge) snippet caches build assets through cache-handler (Souin) with the
 # otter in-memory storage, (vercel-geo) sites get certificates via DNS-01 with
-# the Gcore module, and (edge-shield) limits requests per client IP with
-# caddy-ratelimit. None of them is on caddyserver.com's build server,
-# so the binary is built with xcaddy, pinned: cache-handler v0.17.0 needs Caddy
-# >= v2.11.4, and building "whatever is installed" would let Go's module
-# resolution lift the core silently. dpkg-divert keeps the apt package from
-# clobbering the custom binary on upgrades (delete the divert to go back to
-# stock); a Caddy bump means changing CADDY_VER here and re-running.
-CADDY_VER="${CADDY_VER:-v2.11.7}"
-CACHE_HANDLER_VER=v0.17.0
-STORAGES_VER=v0.0.20
-RATELIMIT_VER=v0.1.1-0.20260612195517-5625512f24f6  # master; the only tag, v0.1.0, is from 2024
-MODULES="dns.providers.gcore http.handlers.cache storages.cache.otter http.handlers.rate_limit"
-need_build=0
-for m in $MODULES; do
-  caddy list-modules 2>/dev/null | grep -q "$m" || need_build=1
-done
-[ "$(caddy version 2>/dev/null | awk '{print $1}')" = "$CADDY_VER" ] || need_build=1
+# the Gcore module, (edge-shield) limits requests per client IP with
+# caddy-ratelimit, and every Vercel upstream goes through this repo's h2ping
+# transport. None of them is on caddyserver.com's build server, so GitHub
+# Actions builds the binary (caddy-build.env, .github/workflows/caddy.yml) and
+# this downloads it. It is never compiled here: a compile needs more memory
+# than a 1 GB box has, and the OOM stalls the proxy for every visitor.
+# dpkg-divert keeps the apt package from clobbering the custom binary on
+# upgrades (delete the divert to go back to stock).
+. "$REPO/caddy-build.env"
+BUILD_ID="caddy-$("$REPO/bin/caddy-build-id")"
+BUILD_STAMP=/usr/bin/caddy.build
 BINARY_CHANGED=0
-if [ "$need_build" = 1 ]; then
-  echo "==> building Caddy $CADDY_VER with cache-handler $CACHE_HANDLER_VER + gcore + ratelimit"
-  # Distro Go is usually too old for current Caddy; keep our own in /usr/local/go.
-  GO_VER="$(curl -sfL 'https://go.dev/VERSION?m=text' | head -1)"
+if [ "$(cat "$BUILD_STAMP" 2>/dev/null)" != "$BUILD_ID" ]; then
+  echo "==> installing Caddy $BUILD_ID ($CADDY_VER)"
   ARCH="$(dpkg --print-architecture)"  # amd64 / arm64
-  if [ ! -x /usr/local/go/bin/go ] || [ "$(/usr/local/go/bin/go version | awk '{print $3}')" != "$GO_VER" ]; then
-    echo "    fetching $GO_VER ($ARCH)"
-    rm -rf /usr/local/go
-    curl -sfL "https://go.dev/dl/${GO_VER}.linux-${ARCH}.tar.gz" | tar -C /usr/local -xzf -
+  URL="https://github.com/artginzburg/caddy-vercel-edge/releases/download/$BUILD_ID"
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  if ! curl -fsSL --retry 3 --max-time 300 -o "$TMP/caddy-linux-$ARCH" "$URL/caddy-linux-$ARCH"; then
+    echo "release $BUILD_ID is not published yet: wait for the caddy workflow, then re-run" >&2
+    exit 1
   fi
-  export PATH="/usr/local/go/bin:$PATH"
-  GOBIN=/usr/local/bin go install "github.com/caddyserver/xcaddy/cmd/xcaddy@latest"
-  xcaddy build "$CADDY_VER" \
-    --with github.com/caddy-dns/gcore \
-    --with github.com/caddyserver/cache-handler@"$CACHE_HANDLER_VER" \
-    --with github.com/darkweak/storages/otter/caddy@"$STORAGES_VER" \
-    --with github.com/mholt/caddy-ratelimit@"$RATELIMIT_VER" \
-    --output /tmp/caddy-edge
+  curl -fsSL --retry 3 --max-time 60 -o "$TMP/SHA256SUMS" "$URL/SHA256SUMS"
+  (cd "$TMP" && grep " caddy-linux-$ARCH\$" SHA256SUMS | sha256sum -c --quiet -)
+  chmod 0755 "$TMP/caddy-linux-$ARCH"
   for m in $MODULES; do  # refuse a bad build
-    /tmp/caddy-edge list-modules | grep -q "$m" || { echo "module $m missing from the build" >&2; exit 1; }
+    "$TMP/caddy-linux-$ARCH" list-modules | grep -qx "$m" || { echo "module $m missing from the build" >&2; exit 1; }
   done
   # The new binary must accept the real config before it replaces anything.
-  /tmp/caddy-edge validate --config "$REPO/etc/caddy/Caddyfile" --adapter caddyfile
+  "$TMP/caddy-linux-$ARCH" validate --config "$REPO/etc/caddy/Caddyfile" --adapter caddyfile
   dpkg-divert --list caddy | grep -q /usr/bin/caddy \
     || dpkg-divert --divert /usr/bin/caddy.default --rename /usr/bin/caddy
   [ -x /usr/bin/caddy ] && cp -p /usr/bin/caddy /usr/bin/caddy.prev
-  install -m 0755 /tmp/caddy-edge /usr/bin/caddy
+  install -m 0755 "$TMP/caddy-linux-$ARCH" /usr/bin/caddy
+  echo "$BUILD_ID" > "$BUILD_STAMP"
   BINARY_CHANGED=1
   echo "    now: $(caddy version) (previous binary kept as /usr/bin/caddy.prev)"
 fi
