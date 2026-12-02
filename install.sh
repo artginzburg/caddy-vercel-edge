@@ -59,8 +59,10 @@ if [ "$(cat "$BUILD_STAMP" 2>/dev/null)" != "$BUILD_ID" ]; then
   curl -fsSL --retry 3 --max-time 60 -o "$TMP/SHA256SUMS" "$URL/SHA256SUMS"
   (cd "$TMP" && grep " caddy-linux-$ARCH\$" SHA256SUMS | sha256sum -c --quiet -)
   chmod 0755 "$TMP/caddy-linux-$ARCH"
+  # Listed into a file first: with pipefail, `list-modules | grep -q` fails on SIGPIPE.
+  "$TMP/caddy-linux-$ARCH" list-modules > "$TMP/modules"
   for m in $MODULES; do  # refuse a bad build
-    "$TMP/caddy-linux-$ARCH" list-modules | grep -qx "$m" || { echo "module $m missing from the build" >&2; exit 1; }
+    grep -qx "$m" "$TMP/modules" || { echo "module $m missing from the build" >&2; exit 1; }
   done
   # The new binary must accept the real config before it replaces anything.
   "$TMP/caddy-linux-$ARCH" validate --config "$REPO/etc/caddy/Caddyfile" --adapter caddyfile
