@@ -9,6 +9,13 @@
 #  - no `stale`: serve-stale is unreliable under Caddy (souin#699, #846), and
 #    the cached assets are immutable anyway.
 {
+	# Error logs would otherwise record every request header, secrets and cookies included.
+	log default {
+		format filter {
+			wrap json
+			request>headers delete
+		}
+	}
 	cache {
 		otter {
 			configuration {
