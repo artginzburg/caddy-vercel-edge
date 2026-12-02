@@ -50,7 +50,7 @@ if [ "$(cat "$BUILD_STAMP" 2>/dev/null)" != "$BUILD_ID" ]; then
   echo "==> installing Caddy $BUILD_ID ($CADDY_VER)"
   ARCH="$(dpkg --print-architecture)"  # amd64 / arm64
   URL="https://github.com/artginzburg/caddy-vercel-edge/releases/download/$BUILD_ID"
-  TMP="$(mktemp -d)"
+  TMP="$(mktemp -d -p /var/tmp)"  # /tmp may be tmpfs, i.e. RAM a 1 GB box lacks
   trap 'rm -rf "$TMP"' EXIT
   if ! curl -fsSL --retry 3 --max-time 300 -o "$TMP/caddy-linux-$ARCH" "$URL/caddy-linux-$ARCH"; then
     echo "release $BUILD_ID is not published yet: wait for the caddy workflow, then re-run" >&2
