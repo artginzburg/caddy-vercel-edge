@@ -19,6 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Before anything below touches the tree: go mod tidy rewrites h2ping/go.mod,
+      # and install.sh computes the id from the files as committed.
+      - name: Build id
+        id: build
+        run: echo "id=$(bin/caddy-build-id)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
           go-version: stable
@@ -57,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           . ./caddy-build.env
-          tag="caddy-$(bin/caddy-build-id)"
+          tag="caddy-${{ steps.build.outputs.id }}"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already published"
             exit 0
